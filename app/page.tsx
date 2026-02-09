@@ -4,16 +4,16 @@ import { useState } from "react";
 
 type ApiResponse = {
   success?: boolean;
-  file?: string;
+  files?: string[];
   error?: string;
 };
 
 export default function Home() {
-  const [pageUrl, setPageUrl] = useState<string>("");
-  const [limit, setLimit] = useState<number>(3);
+  const [pageUrl, setPageUrl] = useState("");
+  const [limit, setLimit] = useState(3);
 
   const [result, setResult] = useState<ApiResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
+  const [loading, setLoading] = useState(false);
 
   const capture = async () => {
     setLoading(true);
@@ -21,10 +21,7 @@ export default function Home() {
     const res = await fetch("/api/capture", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        pageUrl,
-        limit,
-      }),
+      body: JSON.stringify({ pageUrl, limit }),
     });
 
     const data: ApiResponse = await res.json();
@@ -35,7 +32,7 @@ export default function Home() {
 
   return (
     <main style={{ padding: 40 }}>
-      <h1>📸 Facebook Capture Tool (TS)</h1>
+      <h1>📸 Facebook Post Capture Tool</h1>
 
       <input
         style={{
@@ -78,28 +75,31 @@ export default function Home() {
 
       <hr />
 
-      {/* ✅ Result */}
-      {result?.file && (
+      {/* ✅ Output */}
+      {result?.files && (
         <div>
-          <h2>✅ Screenshot Output:</h2>
+          <h2>✅ Captured Posts ({result.files.length})</h2>
 
-          <img
-            src={result.file}
-            width={800}
-            alt="capture"
-            style={{
-              border: "1px solid #ccc",
-              marginTop: "15px",
-            }}
-          />
+          {result.files.map((file, index) => (
+            <div key={index} style={{ marginBottom: 30 }}>
+              <h3>Post #{index + 1}</h3>
+
+              <img
+                src={file}
+                width={800}
+                style={{
+                  border: "1px solid #ccc",
+                  marginTop: "10px",
+                }}
+              />
+            </div>
+          ))}
         </div>
       )}
 
       {/* ✅ Error */}
       {result?.error && (
-        <p style={{ color: "red" }}>
-          ❌ Error: {result.error}
-        </p>
+        <p style={{ color: "red" }}>❌ Error: {result.error}</p>
       )}
     </main>
   );
