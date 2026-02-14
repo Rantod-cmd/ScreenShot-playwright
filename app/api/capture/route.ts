@@ -1,179 +1,266 @@
 import { NextResponse } from "next/server";
-import { chromium, Cookie } from "playwright";
+import { chromium } from "playwright";
 import path from "path";
 import fs from "fs";
 
-import cookies from "@/cookies/facebook.json";
-
 export async function POST(req: Request) {
-  const { pageUrl, limit = 3 } = await req.json();
-
-  if (!pageUrl) {
-    return NextResponse.json(
-      { error: "pageUrl is required" },
-      { status: 400 }
-    );
-  }
-
-  const safeLimit = Math.max(1, Math.min(20, Number(limit) || 3));
-
-  const browser = await chromium.launch({
-    headless: true,
-  });
-
-  const context = await browser.newContext({
-    userAgent:
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
-    viewport: { width: 1280, height: 720 },
-    deviceScaleFactor: 1,
-  });
-
-  // ✅ Login cookies
-  await context.addCookies(cookies as Cookie[]);
-
-  const page = await context.newPage();
-
-  const toDesktopUrl = (url: string) => {
-    const normalized = url.startsWith("http") ? url : `https://${url}`;
-    const parsed = new URL(normalized, "https://www.facebook.com");
-    if (parsed.hostname === "facebook.com" || parsed.hostname === "m.facebook.com") {
-      parsed.hostname = "www.facebook.com";
-    }
-    return parsed.toString();
-  };
-
-  const normalizePostUrl = (href: string) => {
-    const url = new URL(href, "https://www.facebook.com");
-    url.hash = "";
-
-    if (url.pathname.includes("/story.php")) {
-      const storyId = url.searchParams.get("story_fbid");
-      const pageId = url.searchParams.get("id");
-      if (storyId && pageId) {
-        return `/story.php?story_fbid=${storyId}&id=${pageId}`;
-      }
-    }
-
-    if (url.pathname.includes("/photo.php")) {
-      const fbid = url.searchParams.get("fbid");
-      const pageId = url.searchParams.get("id");
-      if (fbid && pageId) {
-        return `/photo.php?fbid=${fbid}&id=${pageId}`;
-      }
-    }
-
-    return `${url.pathname}${url.search}`;
-  };
-
   try {
-    // ✅ Use desktop version
-    const desktopUrl = toDesktopUrl(pageUrl);
+    const { pageUrl, limit = 3 } = await req.json();
+    if (!pageUrl) return NextResponse.json({ error: "pageUrl is required" }, { status: 400 });
 
-    console.log("Opening page:", desktopUrl);
+    const cookiesPath = path.join(process.cwd(), "cookies", "facebook.json");
+    const statePath = path.join(process.cwd(), "cookies", "state.json");
 
-    await page.goto(desktopUrl, {
-      waitUntil: "domcontentloaded",
-      timeout: 60000,
+    // Read cookies if they exist
+    let cookies = [];
+    if (fs.existsSync(cookiesPath)) {
+      cookies = JSON.parse(fs.readFileSync(cookiesPath, "utf-8"));
+    }
+
+    const browser = await chromium.launch({
+      headless: true, // Keep headless as requested
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
     });
 
-    // ✅ Scroll load more posts
-    for (let i = 0; i < safeLimit; i++) {
-      await page.mouse.wheel(0, 2500);
-      await page.waitForTimeout(1500);
-    }
-
-    // ✅ Extract post permalink links (mobile)
-    const rawLinks = await page.$$eval(
-      'a[href*="story.php"], a[href*="/posts/"], a[href*="/photos/"], a[href*="photo.php"], a[href*="/videos/"]',
-      (links) =>
-        links
-          .map((a) => a.getAttribute("href"))
-          .filter((href): href is string => Boolean(href))
-    );
-
-    const postLinks = Array.from(
-      new Set(
-        rawLinks
-          .map((href) => toDesktopUrl(href))
-          .map((href) => href.replace(/&?__cft__[^&]*/g, ""))
-          .map((href) => href.replace(/&?__tn__[^&]*/g, ""))
-          .map((href) => href.replace(/&?ref[^&]*/g, ""))
-          .map((href) => normalizePostUrl(href))
-      )
-    );
-
-    console.log("Found post links:", postLinks.length);
-
-    if (postLinks.length === 0) {
-      return NextResponse.json({
-        success: false,
-        error: "No post links found",
-      });
-    }
-
-    // ✅ Output folder
-    const folder = path.join(process.cwd(), "public", "fb_posts");
-
-    if (!fs.existsSync(folder)) {
-      fs.mkdirSync(folder, { recursive: true });
-    }
-
-    const files: string[] = [];
-    const maxPosts = Math.min(safeLimit, postLinks.length);
-
-    // ✅ Open each post permalink + screenshot
-    for (let i = 0; i < maxPosts; i++) {
-      const postUrl = postLinks[i].startsWith("http")
-        ? postLinks[i]
-        : `https://www.facebook.com${postLinks[i]}`;
-
-      console.log("Opening post:", postUrl);
-
-      await page.goto(postUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: 60000,
+    try {
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 1080 },
+        deviceScaleFactor: 0.7,
+        storageState: fs.existsSync(statePath) ? statePath : undefined,
+        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, Gecko) Chrome/121.0.0.0 Safari/537.36",
       });
 
-      await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
-      await page.waitForTimeout(1000);
+      // Inject cookies if state doesn't exist
+      if (!fs.existsSync(statePath) && cookies.length > 0) {
+        const mappedCookies = cookies.map((c: any) => {
+          let sameSite = c.sameSite;
+          if (sameSite === "no_restriction") sameSite = "None";
+          if (sameSite && !["Strict", "Lax", "None"].includes(sameSite)) {
+            sameSite = "Lax";
+          }
+          return {
+            ...c,
+            expires: c.expirationDate || c.expiry || -1,
+            sameSite: sameSite || "Lax"
+          };
+        });
+        await context.addCookies(mappedCookies);
+      }
 
-      // ✅ Capture only the post itself
-      const post =
-        (await page.$('div[role="article"]')) ?? (await page.$("article"));
+      const page = await context.newPage();
+      console.log(`Navigating to: ${pageUrl}...`);
+      await page.goto(pageUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
 
-      if (!post) continue;
-
-      // ✅ Center the post in viewport before capture
-      await post.scrollIntoViewIfNeeded();
+      // Hide global distractions
       await page.evaluate(() => {
-        document.body.style.margin = "0";
-      });
-      await page.evaluate(() => {
-        const el = document.querySelector('div[role="article"], article');
-        if (el) {
-          el.scrollIntoView({ block: "center", inline: "center" });
+        const globalToHide = [
+          '[role="banner"]', '[role="navigation"]', '[role="complementary"]', '#pagelet_bluebar',
+          'div[aria-label="Stories"]', 'ul.xuk3077', '[role="tablist"]', '.x1ve1bff.xvo6coq.x2lah0s'
+        ];
+        globalToHide.forEach(s => {
+          document.querySelectorAll(s).forEach(el => (el as HTMLElement).style.display = 'none');
+        });
+      }).catch(() => { });
+
+      // --- USER PROVIDED LOGIC + ROBUST SELECTORS ---
+      const capturedFiles: string[] = [];
+      const capturedKeys = new Set<string>();
+
+      let safetyScroll = 0;
+      const MAX_SAFETY_SCROLL = limit * 8; // Adjust based on limit
+
+      while (capturedFiles.length < limit && safetyScroll < MAX_SAFETY_SCROLL) {
+        console.log(`Cycle: ${capturedFiles.length}/${limit} (Scroll: ${safetyScroll})`);
+
+        // --- POPUP KILLER ---
+        await page.evaluate(() => {
+          const annoyingSelectors = [
+            'div[role="dialog"]',
+            'div[aria-modal="true"]',
+            'div[aria-label*="Login"]',
+            'div[aria-label*="เข้าสู่ระบบ"]',
+            'div[class*="contextualLayer"]'
+          ];
+          annoyingSelectors.forEach(sel => {
+            document.querySelectorAll(sel).forEach(el => el.remove());
+          });
+        });
+
+        const postHandle = await page.evaluateHandle(() => {
+          // 1. Gather candidates (Standard + Heuristic for tricky pages)
+          let articles = Array.from(document.querySelectorAll('[role="article"]'));
+          const storyMessages = document.querySelectorAll('[data-ad-rendering-role="story_message"]');
+
+          storyMessages.forEach(msg => {
+            // Heuristic: Find common container (e.g. 7 levels up or look for Feed Unit)
+            let curr = msg.parentElement;
+            let found = false;
+            for (let k = 0; k < 10; k++) {
+              if (curr && curr.hasAttribute('aria-posinset')) {
+                articles.push(curr);
+                found = true;
+                break;
+              }
+              curr = curr?.parentElement || null;
+            }
+            if (!found) {
+              // Fallback depth
+              let fallback = msg.parentElement;
+              for (let k = 0; k < 6; k++) if (fallback) fallback = fallback.parentElement;
+              if (fallback) articles.push(fallback);
+            }
+          });
+          // Deduplicate
+          articles = [...new Set(articles)];
+
+          for (const el of articles) {
+            const htmlEl = el as HTMLElement;
+
+            // skip already captured
+            if (htmlEl.dataset.captured === "true") continue;
+
+            const rect = htmlEl.getBoundingClientRect();
+            const partiallyVisible =
+              rect.bottom > 80 &&
+              rect.top < window.innerHeight - 80 &&
+              rect.height > 250;
+
+            if (!partiallyVisible) continue;
+
+            // ---- stable key generation ----
+            const key =
+              htmlEl.getAttribute("aria-posinset") ||
+              htmlEl.querySelector('a[href*="/posts/"]')?.getAttribute("href") ||
+              htmlEl.innerText.slice(0, 120);
+
+            if (!key) continue;
+
+            // FIX: Do NOT truncate to 32 chars!
+            htmlEl.dataset.captureKey = btoa(encodeURIComponent(key));
+            return htmlEl;
+          }
+
+          return null;
+        });
+
+        const postElement = postHandle.asElement();
+
+        if (!postElement) {
+          // no post yet → scroll slowly
+          console.log("No post found, scrolling...");
+          await page.mouse.wheel(0, 400);
+          await page.waitForTimeout(900);
+          safetyScroll++;
+          continue;
         }
-      });
-      await page.waitForTimeout(300);
 
-      const fileName = `post-${Date.now()}-${i + 1}.png`;
-      const filePath = path.join(folder, fileName);
+        const postKey = await postElement.evaluate(el => el.dataset.captureKey!);
+        if (capturedKeys.has(postKey)) {
+          console.log(`Post ${postKey} already captured, skipping...`);
+          await postElement.evaluate(el => {
+            el.dataset.captured = "true";
+          });
+          continue;
+        }
 
-      await post.screenshot({ path: filePath });
+        console.log(`Capturing post: ${postKey}`);
 
-      files.push(`/fb_posts/${fileName}`);
+        // ---- RE-QUERY ELEMENT (IMPORTANT FIX) ----
+        const freshPost = await page.$(`[data-capture-key="${postKey}"]`);
+
+        if (!freshPost) {
+          console.log(`Post ${postKey} was detached, skipping...`);
+          safetyScroll++;
+          continue;
+        }
+
+        // bring to center
+        await freshPost.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(500);
+
+        // safety guard
+        try {
+          await freshPost.waitForElementState("stable", { timeout: 3000 });
+        } catch (e) {
+          console.log(`Post ${postKey} not stable, proceeding anyway...`);
+        }
+
+        // click See more / ดูเพิ่มเติม
+        await freshPost.evaluate(el => {
+          const btn = Array.from(el.querySelectorAll('div[role="button"]'))
+            .find(b =>
+              b.textContent?.includes("See more") ||
+              b.textContent?.includes("ดูเพิ่มเติม")
+            );
+          if (btn) (btn as HTMLElement).click();
+        });
+
+        await page.waitForTimeout(700);
+
+        // hide comments / reactions
+        await freshPost.evaluate(el => {
+          const hideSelectors = [
+            '[aria-label*="Comment"]',
+            '[aria-label*="แสดงความคิดเห็น"]',
+            '[aria-label*="Reply"]',
+            'ul',
+            '.x1n2onr6.x1g0dm76' // Heuristic comment wrapper
+          ];
+          hideSelectors.forEach(s => {
+            el.querySelectorAll(s).forEach(n => {
+              (n as HTMLElement).style.display = "none";
+            });
+          });
+        });
+
+        // wait for images to load
+        await freshPost.evaluate(async el => {
+          const imgs = Array.from(el.querySelectorAll("img"));
+          await Promise.all(
+            imgs
+              .filter(img => !img.complete)
+              .map(
+                img =>
+                  new Promise(res => {
+                    img.onload = img.onerror = res;
+                  })
+              )
+          );
+        });
+
+        // screenshot
+        const fileName = `post-${capturedFiles.length + 1}-${Date.now()}.png`;
+        const filePath = path.join(process.cwd(), "public", fileName);
+
+        await freshPost.screenshot({ path: filePath });
+
+        capturedFiles.push(`/${fileName}`);
+        capturedKeys.add(postKey);
+
+        // mark as captured
+        await freshPost.evaluate(el => {
+          el.dataset.captured = "true";
+        });
+
+        // ---- scroll a bit to expose next post ----
+        await page.mouse.wheel(0, 500);
+        await page.waitForTimeout(800);
+      }
+
+      await browser.close();
+      return NextResponse.json({ success: true, files: capturedFiles, count: capturedFiles.length });
+
+    } catch (err: any) {
+      console.error("Browser Error:", err);
+      try {
+        const page = (await browser.pages())[0];
+        if (page) await page.screenshot({ path: "public/error-debug.png" });
+      } catch (e) { }
+      await browser.close();
+      return NextResponse.json({ error: err.message }, { status: 500 });
     }
-
-    return NextResponse.json({
-      success: true,
-      files,
-    });
   } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message },
-      { status: 500 }
-    );
-  } finally {
-    await browser.close();
+    console.error("API Error:", err);
+    return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
