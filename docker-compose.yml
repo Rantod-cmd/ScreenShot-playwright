@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      # Mount cookies folder from host (put facebook.json / state.json here)
+      - ./cookies:/app/cookies
+      # Mount public folder to access captured screenshots from host
+      - ./public:/app/public
+    environment:
+      - NODE_ENV=production
+    restart: unless-stopped

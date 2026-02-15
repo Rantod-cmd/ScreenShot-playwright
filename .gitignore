@@ -40,4 +40,21 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# cookies / auth (sensitive)
+cookies/
 facebook.json
+
+# debug & capture screenshots
+debug-page.png
+debug-log.txt
+debug-logs-extracted.txt
+public/post-*.png
+public/comment-*.png
+public/fb-*.png
+public/capture-*.png
+public/debug-*.png
+public/error-*.png
+public/initial-debug.png
+public/login-detected.png
+public/failure-diagnostics-*.png
+public/diagnose-*.png

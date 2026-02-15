@@ -32,7 +32,7 @@ export default function Home() {
 
   return (
     <main style={{ padding: 40 }}>
-      <h1>📸 Facebook Post Capture Tool</h1>
+      <h1>🏠 Facebook Post Capture Tool</h1>
 
       <input
         style={{
@@ -53,7 +53,7 @@ export default function Home() {
         <input
           type="number"
           min={1}
-          max={10}
+          max={50}
           value={limit}
           style={{ marginLeft: 10 }}
           onChange={(e) => setLimit(Number(e.target.value))}

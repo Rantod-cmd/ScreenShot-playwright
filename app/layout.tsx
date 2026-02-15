@@ -27,6 +27,19 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
+        <nav style={{
+          padding: '20px 40px',
+          borderBottom: '1px solid #eee',
+          display: 'flex',
+          gap: '20px',
+          background: '#fff',
+          position: 'sticky',
+          top: 0,
+          zIndex: 100
+        }}>
+          <a href="/" style={{ fontWeight: 'bold', textDecoration: 'none', color: '#000' }}>🏠 Posts</a>
+          <a href="/comments" style={{ fontWeight: 'bold', textDecoration: 'none', color: '#000' }}>💬 Comments</a>
+        </nav>
         {children}
       </body>
     </html>
