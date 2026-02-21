@@ -16,7 +16,7 @@ export async function POST(req: Request) {
         syncStateFromFacebookCookies(cookiesPath, statePath);
 
         const browser = await chromium.launch({
-            headless: true
+            headless: true,
             args: ["--no-sandbox", "--disable-setuid-sandbox"],
         });
 

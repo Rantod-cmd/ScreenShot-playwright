@@ -40,6 +40,7 @@ export default function RootLayout({
           <a href="/" style={{ fontWeight: 'bold', textDecoration: 'none', color: '#000' }}>🏠 Posts</a>
           <a href="/comments" style={{ fontWeight: 'bold', textDecoration: 'none', color: '#000' }}>💬 Comments</a>
           <a href="/post-comment" style={{ fontWeight: 'bold', textDecoration: 'none', color: '#000' }}>📝 Post+Comment</a>
+          <a href="/extract" style={{ fontWeight: 'bold', textDecoration: 'none', color: '#000' }}>📦 Extract</a>
         </nav>
         {children}
       </body>
