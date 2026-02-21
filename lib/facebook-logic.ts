@@ -1,4 +1,4 @@
-import { Page, BrowserContext } from "playwright";
+import { Page } from "playwright";
 import path from "path";
 
 export interface CapturedPost {
@@ -181,6 +181,32 @@ export async function captureFacebookComments(
         }
     });
     await page.waitForTimeout(6000);
+
+    // Try switching comment order to newest/latest.
+    await page.evaluate(() => {
+        const sortTriggerPatterns = [
+            "Most relevant", "Top comments", "All comments",
+            "ที่เกี่ยวข้องมากที่สุด", "ความคิดเห็นเด่น", "ความคิดเห็นทั้งหมด"
+        ];
+        const newestPatterns = [
+            "Newest", "Latest", "Newest first",
+            "ล่าสุด", "ใหม่ล่าสุด", "ล่าสุดก่อน"
+        ];
+
+        const clickable = Array.from(
+            document.querySelectorAll('div[role="button"], span, a[role="link"]')
+        ) as HTMLElement[];
+        const sortBtn = clickable.find(el =>
+            sortTriggerPatterns.some(p => el.textContent?.includes(p))
+        );
+        if (sortBtn) sortBtn.click();
+
+        const newestBtn = clickable.find(el =>
+            newestPatterns.some(p => el.textContent?.includes(p))
+        );
+        if (newestBtn) newestBtn.click();
+    }).catch(() => { });
+    await page.waitForTimeout(1500);
 
     // Broad Hide Distractions + Compose Boxes
     await page.evaluate(() => {
