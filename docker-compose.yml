@@ -1,13 +1,35 @@
+# services:
+#   app:
+#     build: .
+#     ports:
+#       - "3000:3000"
+#     volumes:
+#       # Mount cookies folder from host (put facebook.json / state.json here)
+#       - ./cookies:/app/cookies
+#       # Mount public folder to access captured screenshots from host
+#       - ./public:/app/public
+#     environment:
+#       - NODE_ENV=production
+#     restart: unless-stopped
+
 services:
   app:
-    build: .
+    image: node:20-slim
+    working_dir: /app
+
     ports:
       - "3000:3000"
+
     volumes:
-      # Mount cookies folder from host (put facebook.json / state.json here)
-      - ./cookies:/app/cookies
-      # Mount public folder to access captured screenshots from host
-      - ./public:/app/public
+      # mount โค้ดทั้งหมด
+      - .:/app
+      # ป้องกัน node_modules บน host ทับของ container
+      - /app/node_modules
+
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=development
+      - NEXT_TELEMETRY_DISABLED=1
+
+    command: sh -c "npm install && npx playwright install chromium && npm run dev"
+
     restart: unless-stopped
