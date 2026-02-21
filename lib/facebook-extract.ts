@@ -28,8 +28,44 @@ export async function extractFacebookPosts(
 ): Promise<ExtractedPost[]> {
     const extractedPosts: ExtractedPost[] = [];
     const capturedKeys = new Set<string>();
+    const capturedContentFingerprints = new Set<string>();
     let safetyScroll = 0;
     const MAX_SAFETY_SCROLL = limit * 10;
+
+    const normalizeText = (value: string): string =>
+        (value || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const normalizePermalink = (value: string): string => {
+        if (!value) return "";
+        try {
+            const u = new URL(value);
+            u.hash = "";
+            const kept = ["story_fbid", "fbid", "id", "comment_id"];
+            const nextParams = new URLSearchParams();
+            for (const key of kept) {
+                const v = u.searchParams.get(key);
+                if (v) nextParams.set(key, v);
+            }
+            u.search = nextParams.toString();
+            return u.toString().replace(/\/+$/, "");
+        } catch {
+            return value.split("#")[0].trim();
+        }
+    };
+    const buildPostFingerprint = (post: {
+        caption: string;
+        author: string;
+        timestamp: string;
+        permalink: string;
+    }): string => {
+        const permalink = normalizePermalink(post.permalink);
+        if (permalink) return `permalink:${permalink}`;
+        return [
+            "content",
+            normalizeText(post.author),
+            normalizeText(post.timestamp),
+            normalizeText(post.caption).slice(0, 220),
+        ].join("|");
+    };
 
     // Hide global distractions
     await page.evaluate(() => {
@@ -195,6 +231,15 @@ export async function extractFacebookPosts(
             continue;
         }
 
+        const fingerprint = buildPostFingerprint(postData);
+        if (capturedContentFingerprints.has(fingerprint)) {
+            await freshPost.evaluate(el => el.dataset.extracted = "true");
+            await page.mouse.wheel(0, 450);
+            await page.waitForTimeout(800);
+            safetyScroll++;
+            continue;
+        }
+
         // Download images locally
         const localImages: string[] = [];
         const postIndex = extractedPosts.length + 1;
@@ -228,6 +273,7 @@ export async function extractFacebookPosts(
         });
 
         capturedKeys.add(postKey);
+        capturedContentFingerprints.add(fingerprint);
         await freshPost.evaluate(el => el.dataset.extracted = "true");
         await page.mouse.wheel(0, 500);
         await page.waitForTimeout(1600);
