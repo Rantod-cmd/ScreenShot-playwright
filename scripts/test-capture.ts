@@ -1,5 +1,3 @@
-import { fetch } from "bun";
-
 async function testCapture() {
     // Get limit from args if provided, default to 3
     const args = process.argv.slice(2);
