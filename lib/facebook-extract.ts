@@ -6,6 +6,7 @@ export interface ExtractedComment {
     author: string;
     text: string;
     timestamp: string;
+    isReply: boolean;   // true = reply ใต้คอมเมนต์, false = top-level comment
 }
 
 export interface ExtractedPost {
@@ -199,11 +200,12 @@ export async function extractFacebookPosts(
                 el.querySelector('span[id] a[role="link"]');
             const timestamp = timeEl ? (timeEl as HTMLElement).innerText.trim() : "";
 
-            // Permalink
+            // Permalink — try multiple known FB URL formats
             const linkEl = el.querySelector(
-                'a[href*="/posts/"], a[href*="permalink.php"], a[href*="story_fbid="], a[href*="/reel/"]'
+                'a[href*="/posts/"], a[href*="permalink.php"], a[href*="story_fbid="], a[href*="/reel/"], a[href*="/videos/"], a[href*="/photos/"]'
             );
             const permalink = linkEl ? (linkEl as HTMLAnchorElement).href : "";
+            console.log('[EXTRACT] permalink found:', permalink.substring(0, 100) || '(none)');
 
             // Image URLs (full-size from post content area)
             const imgEls = Array.from(el.querySelectorAll('img'));
@@ -248,7 +250,7 @@ export async function extractFacebookPosts(
 
         for (let i = 0; i < postData.imageUrls.length; i++) {
             try {
-                const imgUrl = postData.imageUrls[i];
+                const imgUrl = encodeURI(postData.imageUrls[i]);
                 const response = await page.request.get(imgUrl);
                 if (response.ok()) {
                     const buffer = await response.body();
@@ -283,166 +285,267 @@ export async function extractFacebookPosts(
 }
 
 /**
- * ดึงคอมเมนต์ทั้งหมดจากหน้าโพสต์ Facebook (เป็นข้อความ)
+ * ดึงคอมเมนต์ทีละ 1 อัน โดย scroll เข้าหาคอมเมนต์แต่ละตัว แล้วดึงข้อมูลทันที
+ * (Pattern เดียวกับ captureFacebookComments ใน facebook-logic.ts)
+ *
+ * Comment Detection: ใช้ aria-label (แทนการนับ depth)
+ * - aria-label มี "ความคิดเห็น" / "Comment" → คอมเมนต์ ✅
+ * - ไม่มี comment_id link → compose box → skip
  */
 export async function extractFacebookComments(
     page: Page,
-    limit: number = 50
+    limit: number = 9999
 ): Promise<ExtractedComment[]> {
     const comments: ExtractedComment[] = [];
     const capturedKeys = new Set<string>();
     let safetyScroll = 0;
-    const MAX_SAFETY_SCROLL = limit * 5;
+    const MAX_SAFETY_SCROLL = 400;
 
-    // Scroll down to trigger comment loading
-    await page.mouse.wheel(0, 1000);
+    console.log(`[COMMENT] Starting one-by-one extraction (limit=${limit})`);
+
+    // ── Phase 1: Load comment section ──
+    for (let s = 0; s < 10; s++) {
+        await page.mouse.wheel(0, 1500);
+        await page.waitForTimeout(800);
+    }
     await page.waitForTimeout(4000);
 
-    // Expand "View more comments"
-    await page.evaluate(() => {
-        const expandPatterns = [
-            "View more comments", "ดูความคิดเห็นเพิ่มเติม", "View all",
-            "ดูคอมเมนต์ทั้งหมด", "ดูความคิดเห็น", "View comments", "แสดงความคิดเห็น",
-            "Most relevant", "ที่เกี่ยวข้องมากที่สุด"
-        ];
-        const elements = Array.from(document.querySelectorAll('span, div[role="button"]'));
-        for (const el of elements) {
-            if (expandPatterns.some(p => el.textContent?.includes(p))) (el as HTMLElement).click();
+    // Helper: click expand buttons (comments + replies)
+    const expandMoreComments = async () => {
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const clicked = await page.evaluate(() => {
+                const patterns = [
+                    // comments
+                    "View more comments", "ดูความคิดเห็นเพิ่มเติม",
+                    "View all comments", "ดูคอมเมนต์ทั้งหมด",
+                    "View previous comments", "ดูความคิดเห็นก่อนหน้า",
+                    "View comments", "ดูความคิดเห็น",
+                    "See more comments",
+                    // replies
+                    "View", "ดูการตอบกลับ", "replies", "การตอบกลับ",
+                    "Hide replies",
+                ];
+                const btns = Array.from(document.querySelectorAll(
+                    'div[role="button"], span[role="button"], span.x1i10hfl, a[role="button"]'
+                ));
+                let c = 0;
+                for (const el of btns) {
+                    const txt = (el as HTMLElement).innerText?.trim() || "";
+                    // match "View X replies" / "ดูการตอบกลับ X รายการ" patterns
+                    const isReplyBtn = /^(View|ดู).*(repl|ตอบกลับ)/i.test(txt);
+                    if (isReplyBtn || patterns.some(p => txt === p)) {
+                        (el as HTMLElement).click();
+                        c++;
+                    }
+                }
+                return c;
+            }).catch(() => 0);
+            if (clicked === 0) break;
+            console.log(`[COMMENT] expand attempt ${attempt + 1}: clicked ${clicked}`);
+            await page.waitForTimeout(3000);
         }
-    });
-    await page.waitForTimeout(6000);
+    };
 
-    // Try switching comment order to newest/latest.
+    await expandMoreComments();
+    await page.waitForTimeout(3000);
+
+    // Switch to "All comments"
     await page.evaluate(() => {
-        const sortTriggerPatterns = [
-            "Most relevant", "Top comments", "All comments",
-            "ที่เกี่ยวข้องมากที่สุด", "ความคิดเห็นเด่น", "ความคิดเห็นทั้งหมด"
-        ];
-        const newestPatterns = [
-            "Newest", "Latest", "Newest first",
-            "ล่าสุด", "ใหม่ล่าสุด", "ล่าสุดก่อน"
-        ];
-
-        const clickable = Array.from(
-            document.querySelectorAll('div[role="button"], span, a[role="link"]')
-        ) as HTMLElement[];
-        const sortBtn = clickable.find(el =>
-            sortTriggerPatterns.some(p => el.textContent?.includes(p))
-        );
-        if (sortBtn) sortBtn.click();
-
-        const newestBtn = clickable.find(el =>
-            newestPatterns.some(p => el.textContent?.includes(p))
-        );
-        if (newestBtn) newestBtn.click();
+        const triggers = ["Most relevant", "Top comments", "ที่เกี่ยวข้องมากที่สุด", "ความคิดเห็นเด่น"];
+        const all = Array.from(document.querySelectorAll('div[role="button"], span, a[role="link"]')) as HTMLElement[];
+        const btn = all.find(el => triggers.some(p => el.textContent?.includes(p)));
+        if (btn) btn.click();
     }).catch(() => { });
     await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+        const patterns = ["All comments", "ความคิดเห็นทั้งหมด"];
+        const all = Array.from(document.querySelectorAll('div[role="menuitem"], div[role="option"], div[role="button"], span')) as HTMLElement[];
+        const btn = all.find(el => patterns.some(p => el.textContent?.includes(p)));
+        if (btn) btn.click();
+    }).catch(() => { });
+    await page.waitForTimeout(3000);
+
+    await expandMoreComments();
+    await page.waitForTimeout(2000);
 
     // Hide distractions
     await page.evaluate(() => {
-        const toHide = ['[role="banner"]', '[role="navigation"]', '#pagelet_bluebar'];
-        toHide.forEach(s => document.querySelectorAll(s).forEach(el => (el as HTMLElement).style.display = 'none'));
+        ['[role="banner"]', '[role="navigation"]', '#pagelet_bluebar'].forEach(s =>
+            document.querySelectorAll(s).forEach(el => (el as HTMLElement).style.display = 'none')
+        );
     }).catch(() => { });
 
-    let consecutiveEmptyCycles = 0;
+    // ── Diagnostic: log DOM article structure ──
+    const diag = await page.evaluate(() => {
+        const arts = Array.from(document.querySelectorAll('[role="article"]'));
+        return arts.slice(0, 40).map((el, i) => {
+            let depth = 0, p = el.parentElement;
+            while (p) { if (p.getAttribute('role') === 'article') depth++; p = p.parentElement; }
+            return { i, depth, label: (el.getAttribute('aria-label') || '').substring(0, 60), hasTextbox: !!el.querySelector('[role="textbox"]') };
+        });
+    });
+    console.log(`[COMMENT] DOM: ${diag.length} articles`);
+    diag.forEach(d => console.log(`  #${d.i} depth=${d.depth} tb=${d.hasTextbox} "${d.label}"`));
+
+    // ── Phase 2: One-by-one scroll-and-extract loop ──
+    let consecutiveEmpty = 0;
 
     while (comments.length < limit && safetyScroll < MAX_SAFETY_SCROLL) {
-        // Kill popups
+        // Remove popups
         await page.evaluate(() => {
             document.querySelectorAll('div[role="dialog"], div[aria-modal="true"]').forEach(el => {
-                const text = el.textContent || "";
-                if (text.includes("Login") || text.includes("Sign Up") || text.includes("เข้าสู่ระบบ")) el.remove();
+                if ((el.textContent || "").match(/Login|Sign Up|เข้าสู่ระบบ/)) el.remove();
             });
         });
 
-        const commentData = await page.evaluate((capturedKeysArr: string[]) => {
-            const capturedSet = new Set(capturedKeysArr);
+        // Find the FIRST uncaptured comment element (one at a time — same as captureFacebookComments)
+        const commentHandle = await page.evaluateHandle(() => {
             const articles = Array.from(document.querySelectorAll('[role="article"]'));
-
             for (let i = 0; i < articles.length; i++) {
                 const article = articles[i] as HTMLElement;
                 if (article.dataset.extracted === "true") continue;
 
+                // Identify as comment via aria-label
                 const ariaLabel = article.getAttribute('aria-label') || '';
-                const isComment = ariaLabel.includes('ความคิดเห็น') || ariaLabel.includes('Comment') ||
-                    ariaLabel.includes('Reply') || ariaLabel.includes('ตอบกลับ');
+                const isComment =
+                    ariaLabel.includes('ความคิดเห็น') ||
+                    ariaLabel.includes('Comment') ||
+                    ariaLabel.includes('Reply') ||
+                    ariaLabel.includes('ตอบกลับ');
                 if (!isComment) continue;
 
-                // Must have a Comment ID
-                const hasId = article.querySelector('a[href*="comment_id="]') !== null ||
-                    article.querySelector('a[href*="/posts/"][href*="?__cft__"]') !== null ||
-                    article.querySelector('a[href*="permalink.php?story_fbid="]') !== null;
-
-                const combinedText = (article.innerText + " " + ariaLabel).toLowerCase();
-                const isComposeBox = !hasId || combinedText.includes("comment as") ||
-                    combinedText.includes("axis ai") || article.querySelector('[role="textbox"]') !== null;
+                // Detect compose/write boxes — rely on textbox presence and text keywords
+                // (do NOT require comment_id link — different posts use different URL formats)
+                const combinedText = (article.innerText + ' ' + ariaLabel).toLowerCase();
+                const isComposeBox =
+                    article.querySelector('[role="textbox"]') !== null ||
+                    article.querySelector('[contenteditable="true"]') !== null ||
+                    combinedText.includes('comment as') ||
+                    combinedText.includes('write a comment') ||
+                    combinedText.includes('แสดงความคิดเห็นในชื่อ') ||
+                    combinedText.includes('write a public');
 
                 if (isComposeBox) {
                     article.dataset.extracted = "true";
-                    article.style.display = 'none';
                     continue;
                 }
 
-                const key = btoa(encodeURI(ariaLabel.substring(0, 100) + "_c" + i));
-                if (capturedSet.has(key)) {
-                    article.dataset.extracted = "true";
-                    continue;
-                }
-
-                // Expand "See more"
-                const seeMore = Array.from(article.querySelectorAll('div[role="button"]'))
-                    .find(b => b.textContent?.includes("See more") || b.textContent?.includes("ดูเพิ่มเติม"));
-                if (seeMore) (seeMore as HTMLElement).click();
-
-                // Extract comment data
-                const authorEl = article.querySelector('a[role="link"] span') ||
-                    article.querySelector('a[role="link"]');
-                const author = authorEl ? (authorEl as HTMLElement).innerText.trim() : "";
-
-                // Comment text: get the main text content (skip author name area)
-                const textBlocks = Array.from(article.querySelectorAll('div[dir="auto"], span[dir="auto"]'));
-                let text = "";
-                for (const block of textBlocks) {
-                    const blockText = (block as HTMLElement).innerText.trim();
-                    if (blockText && blockText !== author && blockText.length > 1) {
-                        text = blockText;
-                        break;
-                    }
-                }
-
-                // Timestamp
-                const timeEl = article.querySelector('a[role="link"] abbr') ||
-                    article.querySelector('ul a[role="link"]');
-                const timestamp = timeEl ? (timeEl as HTMLElement).innerText.trim() : "";
-
-                article.dataset.extracted = "true";
-                return { author, text, timestamp, key };
+                // Assign key for dedup (no viewport check needed — scrollIntoViewIfNeeded handles that)
+                article.dataset.extractKey = btoa(encodeURI(ariaLabel.substring(0, 100) + '_c' + i));
+                return article;
             }
             return null;
-        }, Array.from(capturedKeys));
+        });
 
-        if (!commentData) {
-            await page.mouse.wheel(0, 500);
-            await page.waitForTimeout(2000);
+        const commentElement = commentHandle.asElement();
+
+        if (!commentElement) {
+            // No comment visible → scroll small step and retry
+            await page.mouse.wheel(0, 300);
+            await page.waitForTimeout(1500);
             safetyScroll++;
-            consecutiveEmptyCycles++;
-            if (consecutiveEmptyCycles >= 8) {
-                console.log(`[EXTRACT] No more comments after ${consecutiveEmptyCycles} empty scrolls.`);
+            consecutiveEmpty++;
+
+            // Every 3 empty cycles → try to expand more comments
+            if (consecutiveEmpty % 3 === 0) {
+                await expandMoreComments();
+                await page.waitForTimeout(2500);
+            }
+
+            // Stop after 8 consecutive empty scrolls
+            if (consecutiveEmpty >= 8) {
+                console.log(`[COMMENT] No more comments after ${consecutiveEmpty} empty scrolls. Done.`);
                 break;
             }
             continue;
         }
 
-        capturedKeys.add(commentData.key);
-        comments.push({
-            author: commentData.author,
-            text: commentData.text,
-            timestamp: commentData.timestamp,
-        });
-        consecutiveEmptyCycles = 0;
+        const commentKey = await commentElement.evaluate(el => (el as HTMLElement).dataset.extractKey!);
+        if (capturedKeys.has(commentKey)) {
+            await commentElement.evaluate(el => (el as HTMLElement).dataset.extracted = "true");
+            continue;
+        }
 
-        console.log(`[EXTRACT] Comment ${comments.length}: ${commentData.author} - ${commentData.text.substring(0, 50)}...`);
+        // Scroll this specific comment into view
+        // Use short timeout — if element is hidden/invisible (e.g. collapsed reply), skip it
+        const scrollOk = await commentElement.scrollIntoViewIfNeeded({ timeout: 5000 })
+            .then(() => true)
+            .catch(() => false);
+        if (!scrollOk) {
+            // Element is not visible — mark done and move on
+            await commentElement.evaluate(el => (el as HTMLElement).dataset.extracted = "true").catch(() => { });
+            continue;
+        }
+        await page.waitForTimeout(1000);
+
+        // Re-fetch fresh reference after scroll
+        const freshEl = await page.$(`[data-extract-key="${commentKey}"]`);
+        if (!freshEl) {
+            consecutiveEmpty++;
+            safetyScroll++;
+            continue;
+        }
+
+        // Expand "See more" inside comment
+        await freshEl.evaluate(el => {
+            const seeMore = Array.from(el.querySelectorAll('div[role="button"], span[role="button"]'))
+                .find(b => {
+                    const t = (b as HTMLElement).innerText || "";
+                    return t === "See more" || t === "ดูเพิ่มเติม";
+                });
+            if (seeMore) (seeMore as HTMLElement).click();
+        });
+        await page.waitForTimeout(800);
+
+        // Extract author, text, timestamp immediately
+        const data = await freshEl.evaluate(el => {
+            const aEl = el.querySelector('a[role="link"] span') || el.querySelector('a[role="link"]');
+            const author = aEl ? (aEl as HTMLElement).innerText.trim() : "";
+
+            let text = "";
+            for (const b of Array.from(el.querySelectorAll('div[dir="auto"], span[dir="auto"]'))) {
+                const t = (b as HTMLElement).innerText.trim();
+                if (t && t !== author && t.length > 1) { text = t; break; }
+            }
+
+            const tEl = el.querySelector('a[role="link"] abbr') || el.querySelector('ul a[role="link"]');
+            const timestamp = tEl ? (tEl as HTMLElement).innerText.trim() : "";
+
+            // Detect reply via aria-label
+            const label = (el.getAttribute('aria-label') || '').toLowerCase();
+            const isReply = label.includes('reply') || label.includes('ตอบกลับ');
+
+            return { author, text, timestamp, isReply };
+        });
+
+        // Mark as done regardless of whether we extracted text
+        await freshEl.evaluate(el => (el as HTMLElement).dataset.extracted = "true");
+
+        if (data.text) {
+            // Content-based dedup
+            const raw = `${data.author}|${data.text.substring(0, 120)}`;
+            let dedupeKey = "";
+            try { dedupeKey = btoa(encodeURIComponent(raw)); } catch { dedupeKey = raw.substring(0, 80); }
+
+            if (!capturedKeys.has(dedupeKey)) {
+                capturedKeys.add(commentKey);
+                capturedKeys.add(dedupeKey);
+                comments.push({ author: data.author, text: data.text, timestamp: data.timestamp, isReply: data.isReply });
+                const kind = data.isReply ? 'reply' : 'comment';
+                console.log(`[COMMENT] +1 ${kind} (total: ${comments.length}) author="${data.author}"`);
+                consecutiveEmpty = 0; // reset counter on success
+            } else {
+                capturedKeys.add(commentKey);
+            }
+        } else {
+            capturedKeys.add(commentKey);
+        }
+
+        // Small scroll step between each comment (300px vs old 1500px)
+        await page.mouse.wheel(0, 300);
+        await page.waitForTimeout(700);
     }
 
+    console.log(`[COMMENT] ✅ Total: ${comments.length} comments`);
     return comments;
 }

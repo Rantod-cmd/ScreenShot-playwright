@@ -215,14 +215,26 @@ export async function POST(req: Request) {
             // Step 2: For each post with a permalink, open it and extract comments
             for (let i = 0; i < posts.length; i++) {
                 const post = posts[i];
+                console.log(`[EXTRACT API] Post ${i + 1} permalink: "${post.permalink}"`);
                 if (post.permalink && post.permalink !== "#" && post.permalink !== "") {
-                    console.log(`[EXTRACT API] Fetching comments for Post ${i + 1}: ${post.permalink}`);
+                    // Strip comment_id and tracking params so we land at the top of the post
+                    let cleanPermalink = post.permalink;
+                    try {
+                        const u = new URL(post.permalink);
+                        const keepParams = ["story_fbid", "fbid", "id"];
+                        const clean = new URLSearchParams();
+                        for (const k of keepParams) { const v = u.searchParams.get(k); if (v) clean.set(k, v); }
+                        u.search = clean.toString();
+                        u.hash = "";
+                        cleanPermalink = u.toString();
+                    } catch { /* keep original */ }
+                    console.log(`[EXTRACT API] Fetching comments for Post ${i + 1}: ${cleanPermalink}`);
                     const detailPage = await context.newPage();
                     try {
-                        await detailPage.goto(post.permalink, { waitUntil: "domcontentloaded", timeout: 120000 });
+                        await detailPage.goto(cleanPermalink, { waitUntil: "domcontentloaded", timeout: 120000 });
                         await detailPage.waitForTimeout(10000);
 
-                        const comments = await extractFacebookComments(detailPage, 50);
+                        const comments = await extractFacebookComments(detailPage);
                         post.comments = comments;
                         console.log(`[EXTRACT API] Post ${i + 1}: ${comments.length} comments extracted`);
                     } catch (e) {
@@ -230,16 +242,33 @@ export async function POST(req: Request) {
                     } finally {
                         await detailPage.close();
                     }
+                } else {
+                    console.warn(`[EXTRACT API] Post ${i + 1} has no valid permalink — skipping comments`);
                 }
             }
 
             await browser.close();
+
+            // Save full extraction result as JSON
+            const jsonDir = path.join(process.cwd(), "public", "extracted");
+            if (!fs.existsSync(jsonDir)) fs.mkdirSync(jsonDir, { recursive: true });
+            const jsonFileName = `extract-${Date.now()}.json`;
+            const jsonPayload = {
+                extractedAt: new Date().toISOString(),
+                pageUrl,
+                totalPosts: posts.length,
+                totalComments: posts.reduce((sum, p) => sum + p.comments.length, 0),
+                posts,
+            };
+            fs.writeFileSync(path.join(jsonDir, jsonFileName), JSON.stringify(jsonPayload, null, 2), "utf-8");
+            console.log(`[EXTRACT API] JSON saved: /extracted/${jsonFileName}`);
 
             return NextResponse.json({
                 success: true,
                 posts,
                 totalPosts: posts.length,
                 totalComments: posts.reduce((sum, p) => sum + p.comments.length, 0),
+                jsonFile: `/extracted/${jsonFileName}`,
                 debug: {
                     pageTitle,
                     currentUrl,
